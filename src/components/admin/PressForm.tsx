@@ -10,6 +10,7 @@ import { ConfirmDelete, Field } from "./ui";
 import { useAdmin } from "@/lib/admin/store";
 import { uniqueSlug } from "@/lib/admin/slug";
 import { htmlToText, isBlank, sanitizeHtml } from "@/lib/admin/html";
+import { uploadInlineImages } from "@/lib/admin/image";
 import type { PressRelease } from "@/lib/admin/types";
 
 /* Mirrors PostForm.tsx — media & press items are the same shape and the same
@@ -47,9 +48,17 @@ export default function PressForm({ release }: { release?: PressRelease }) {
     const url = release?.coverUrl;
     return url && url !== firstImage(release?.html ?? "") ? [url] : [];
   });
+  const [pictureBusy, setPictureBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const busy = pictureBusy || saving;
 
-  function save(publish: boolean) {
+  async function save(publish: boolean) {
+    if (saving) return;
+    if (pictureBusy) {
+      setError("Wait for the picture to finish uploading before saving.");
+      return;
+    }
     if (!title.trim()) {
       setError("Please give it a title.");
       return;
@@ -59,6 +68,19 @@ export default function PressForm({ release }: { release?: PressRelease }) {
       return;
     }
     setError("");
+    setSaving(true);
+
+    // Cleaned once, here — running the sanitiser on every keystroke would
+    // fight the caret. Any picture still held in the text as data is
+    // uploaded first, as in PostForm.
+    let body: string;
+    try {
+      body = await uploadInlineImages(sanitizeHtml(html));
+    } catch (e) {
+      setSaving(false);
+      setError(e instanceof Error ? e.message : "A picture in the text could not be uploaded.");
+      return;
+    }
 
     const now = new Date().toISOString();
     const slug = uniqueSlug(title, data.pressReleases.map((p) => p.slug), release?.slug);
@@ -69,13 +91,10 @@ export default function PressForm({ release }: { release?: PressRelease }) {
       title: title.trim(),
       publication: publication.trim(),
       authorName: author.trim(),
-      excerpt: summarise(html),
-      coverUrl: cover[0] ?? firstImage(html),
+      excerpt: summarise(body),
+      coverUrl: cover[0] ?? firstImage(body),
       tag: "",
-      // Cleaned once, here — running the sanitiser on every keystroke would
-      // fight the caret, and the editor's paste handler already filters the
-      // one route stray markup arrives by.
-      html: sanitizeHtml(html),
+      html: body,
       published: publish,
       // Stamped the first time it goes live and then left alone, so editing
       // an old item does not shuffle it back to the top of the list.
@@ -160,7 +179,12 @@ export default function PressForm({ release }: { release?: PressRelease }) {
               <h2 className="a-sectionTitle">Write the item</h2>
             </div>
 
-            <RichTextEditor value={html} onChange={setHtml} placeholder="Start writing here…" />
+            <RichTextEditor
+              value={html}
+              onChange={setHtml}
+              onBusy={setPictureBusy}
+              placeholder="Start writing here…"
+            />
           </section>
 
           {error && <p className="a-formError">{error}</p>}
@@ -172,19 +196,31 @@ export default function PressForm({ release }: { release?: PressRelease }) {
 
             {release?.published ? (
               <>
-                <button type="button" className="a-btn" onClick={() => save(false)}>
+                <button type="button" className="a-btn" disabled={busy} onClick={() => save(false)}>
                   Move to drafts
                 </button>
-                <button type="button" className="a-btn" data-variant="primary" onClick={() => save(true)}>
+                <button
+                  type="button"
+                  className="a-btn"
+                  data-variant="primary"
+                  disabled={busy}
+                  onClick={() => save(true)}
+                >
                   Save changes
                 </button>
               </>
             ) : (
               <>
-                <button type="button" className="a-btn" onClick={() => save(false)}>
+                <button type="button" className="a-btn" disabled={busy} onClick={() => save(false)}>
                   Save as draft
                 </button>
-                <button type="button" className="a-btn" data-variant="primary" onClick={() => save(true)}>
+                <button
+                  type="button"
+                  className="a-btn"
+                  data-variant="primary"
+                  disabled={busy}
+                  onClick={() => save(true)}
+                >
                   Publish
                 </button>
               </>

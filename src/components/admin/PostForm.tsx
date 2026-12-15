@@ -10,6 +10,7 @@ import { ConfirmDelete, Field } from "./ui";
 import { useAdmin } from "@/lib/admin/store";
 import { uniqueSlug } from "@/lib/admin/slug";
 import { htmlToText, isBlank, sanitizeHtml } from "@/lib/admin/html";
+import { uploadInlineImages } from "@/lib/admin/image";
 import type { BlogPost } from "@/lib/admin/types";
 
 /* Everything this screen can ask for, it works out instead: the web address
@@ -41,11 +42,19 @@ export default function PostForm({ post }: { post?: BlogPost }) {
   const [html, setHtml] = useState(post?.html ?? "");
   const [videoUrl, setVideoUrl] = useState<string | null>(post?.videoUrl ?? null);
   const [videoBusy, setVideoBusy] = useState(false);
+  const [pictureBusy, setPictureBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
+  const busy = videoBusy || pictureBusy || saving;
 
-  function save(publish: boolean) {
+  async function save(publish: boolean) {
+    if (saving) return;
     if (videoBusy) {
       setError("Wait for the video to finish uploading before saving.");
+      return;
+    }
+    if (pictureBusy) {
+      setError("Wait for the picture to finish uploading before saving.");
       return;
     }
     if (!title.trim()) {
@@ -57,6 +66,20 @@ export default function PostForm({ post }: { post?: BlogPost }) {
       return;
     }
     setError("");
+    setSaving(true);
+
+    // Cleaned once, here — running the sanitiser on every keystroke would
+    // fight the caret. Any picture still held in the text as data (pasted
+    // from Word, or from an older post) is uploaded first: left in, it can
+    // take the save past what the server accepts, and the post is lost.
+    let body: string;
+    try {
+      body = await uploadInlineImages(sanitizeHtml(html));
+    } catch (e) {
+      setSaving(false);
+      setError(e instanceof Error ? e.message : "A picture in the post could not be uploaded.");
+      return;
+    }
 
     const now = new Date().toISOString();
     const slug = uniqueSlug(title, data.posts.map((p) => p.slug), post?.slug);
@@ -66,13 +89,10 @@ export default function PostForm({ post }: { post?: BlogPost }) {
       slug,
       title: title.trim(),
       authorName: author.trim(),
-      excerpt: summarise(html),
-      coverUrl: firstImage(html),
+      excerpt: summarise(body),
+      coverUrl: firstImage(body),
       tag: "",
-      // Cleaned once, here — running the sanitiser on every keystroke would
-      // fight the caret, and the editor's paste handler already filters the
-      // one route stray markup arrives by.
-      html: sanitizeHtml(html),
+      html: body,
       videoUrl,
       published: publish,
       // Stamped the first time it goes live and then left alone, so editing an
@@ -141,7 +161,12 @@ export default function PostForm({ post }: { post?: BlogPost }) {
               <h2 className="a-sectionTitle">Write the post</h2>
             </div>
 
-            <RichTextEditor value={html} onChange={setHtml} placeholder="Start writing here…" />
+            <RichTextEditor
+              value={html}
+              onChange={setHtml}
+              onBusy={setPictureBusy}
+              placeholder="Start writing here…"
+            />
           </section>
 
           <section className="a-section">
@@ -162,14 +187,14 @@ export default function PostForm({ post }: { post?: BlogPost }) {
 
             {post?.published ? (
               <>
-                <button type="button" className="a-btn" disabled={videoBusy} onClick={() => save(false)}>
+                <button type="button" className="a-btn" disabled={busy} onClick={() => save(false)}>
                   Move to drafts
                 </button>
                 <button
                   type="button"
                   className="a-btn"
                   data-variant="primary"
-                  disabled={videoBusy}
+                  disabled={busy}
                   onClick={() => save(true)}
                 >
                   Save changes
@@ -177,14 +202,14 @@ export default function PostForm({ post }: { post?: BlogPost }) {
               </>
             ) : (
               <>
-                <button type="button" className="a-btn" disabled={videoBusy} onClick={() => save(false)}>
+                <button type="button" className="a-btn" disabled={busy} onClick={() => save(false)}>
                   Save as draft
                 </button>
                 <button
                   type="button"
                   className="a-btn"
                   data-variant="primary"
-                  disabled={videoBusy}
+                  disabled={busy}
                   onClick={() => save(true)}
                 >
                   Publish

@@ -3,7 +3,7 @@
 import Quill from "quill";
 import { type Attributor, EmbedBlot, Scope, StyleAttributor } from "parchment";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { formatBytes } from "@/lib/admin/html";
+import { storeImage } from "@/lib/admin/image";
 
 /* The blog editor, built on Quill 2.
 
@@ -22,9 +22,10 @@ import { formatBytes } from "@/lib/admin/html";
      poking at the DOM. Anything done outside Quill's model is invisible to
      undo and is quietly reverted the next time the document is normalised. */
 
-// Pictures are stored inside the post itself until Supabase Storage is wired
-// up, so an unresized phone photo would bloat the record.
-const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+// Pictures are uploaded to Supabase Storage the moment they are added — by the
+// toolbar button, a paste or a drop — and only their address goes into the
+// post. Kept inside the post as data, a single phone photo pushed the save
+// past the 1 MB a server action accepts, and the post was lost.
 
 // ---------------------------------------------------------------- formats --
 
@@ -185,10 +186,13 @@ export default function QuillEditor({
   value,
   onChange,
   placeholder = "Start writing…",
+  onBusy,
 }: {
   value: string;
   onChange: (html: string) => void;
   placeholder?: string;
+  /** True while a picture is uploading, so the form can hold its Save buttons. */
+  onBusy?: (busy: boolean) => void;
 }) {
   const hostRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -202,8 +206,12 @@ export default function QuillEditor({
   const emitted = useRef<string | null>(null);
   // Read inside the one-time setup effect, so changing them never re-creates
   // the editor.
-  const latest = useRef({ value, onChange });
-  latest.current = { value, onChange };
+  const latest = useRef({ value, onChange, onBusy });
+  latest.current = { value, onChange, onBusy };
+  // Quill's own paste and drop handling is set up once, below; it reaches the
+  // current addImage through this.
+  const addImageRef = useRef<(file: File, at?: number) => void>(() => {});
+  const uploading = useRef(0);
 
   const [warning, setWarning] = useState("");
   const selected = useRef<HTMLImageElement | null>(null);
@@ -250,6 +258,14 @@ export default function QuillEditor({
           },
         },
         history: { delay: 700, maxStack: 300, userOnly: true },
+        // Pictures pasted or dropped in. Quill's default reads them into the
+        // post as data; these go through the same upload as the button.
+        uploader: {
+          mimetypes: ["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"],
+          handler: (range: { index: number }, files: File[]) => {
+            files.forEach((file, i) => addImageRef.current(file, range.index + i));
+          },
+        },
       },
     });
     quillRef.current = quill;
@@ -385,31 +401,38 @@ export default function QuillEditor({
     window.addEventListener("pointerup", up);
   };
 
-  const addImage = (file: File) => {
+  const addImage = (file: File, at?: number) => {
     const quill = quillRef.current;
     if (!quill) return;
     if (!file.type.startsWith("image/")) {
       setWarning(`${file.name} is not a picture.`);
       return;
     }
-    if (file.size > MAX_IMAGE_BYTES) {
-      setWarning(
-        `That picture is ${formatBytes(file.size)}. Please use one under ${formatBytes(
-          MAX_IMAGE_BYTES,
-        )}.`,
-      );
-      return;
-    }
-    const reader = new FileReader();
-    reader.onload = () => {
-      setWarning("");
-      const range = quill.getSelection(true);
-      quill.insertEmbed(range.index, "image", String(reader.result), Quill.sources.USER);
-      quill.setSelection(range.index + 1, 0, Quill.sources.SILENT);
-    };
-    reader.onerror = () => setWarning(`Could not open ${file.name}.`);
-    reader.readAsDataURL(file);
+    // Where the picture goes is decided now, not when the upload finishes.
+    const index = at ?? quill.getSelection(true).index;
+
+    uploading.current += 1;
+    if (uploading.current === 1) latest.current.onBusy?.(true);
+    setWarning("Uploading picture…");
+
+    storeImage(file)
+      .then((url) => {
+        const q = quillRef.current;
+        if (!q) return;
+        const i = Math.min(index, q.getLength() - 1);
+        q.insertEmbed(i, "image", url, Quill.sources.USER);
+        q.setSelection(i + 1, 0, Quill.sources.SILENT);
+        setWarning("");
+      })
+      .catch((e: unknown) => {
+        setWarning(e instanceof Error ? e.message : `Could not upload ${file.name}.`);
+      })
+      .finally(() => {
+        uploading.current -= 1;
+        if (uploading.current === 0) latest.current.onBusy?.(false);
+      });
   };
+  addImageRef.current = addImage;
 
   /** Widths offered as a share of the column, the way a word processor does. */
   const preset = (fraction: number) => {

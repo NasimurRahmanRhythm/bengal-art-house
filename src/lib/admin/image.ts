@@ -88,3 +88,28 @@ export async function storeImage(file: File): Promise<string> {
   if (res.error === "not-configured") return readAsDataUrl(blob);
   throw new Error(res.error);
 }
+
+/**
+ * Uploads every picture still held inside an HTML body as data (a
+ * `data:image/...` address) and swaps in its Storage URL.
+ *
+ * The editor uploads pictures as they are added, but some still arrive as
+ * data: pasted from Word or a web page, or saved in a post before uploads
+ * existed. Sent to the server like that, they can take the save past the
+ * 1 MB a server action accepts. Run on the body just before saving.
+ */
+export async function uploadInlineImages(html: string): Promise<string> {
+  const found = new Set<string>();
+  for (const m of html.matchAll(/<img\b[^>]*\bsrc="(data:image\/[^"]+)"/gi)) found.add(m[1]);
+  if (found.size === 0) return html;
+
+  let out = html;
+  let n = 0;
+  for (const dataUrl of found) {
+    const blob = await (await fetch(dataUrl)).blob();
+    const ext = (blob.type.split("/")[1] || "jpg").replace(/[^a-z0-9]/gi, "");
+    const url = await storeImage(new File([blob], `picture-${++n}.${ext}`, { type: blob.type }));
+    out = out.split(`src="${dataUrl}"`).join(`src="${url}"`);
+  }
+  return out;
+}
