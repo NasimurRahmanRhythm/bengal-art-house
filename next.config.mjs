@@ -12,6 +12,13 @@ const supabaseHost = (() => {
 })();
 
 const nextConfig = {
+  // A server action accepts 1 MB by default. The editor downscales pictures to
+  // 1600px before uploading them, but a detailed photo can still come out just
+  // over 1 MB, and the upload is refused. 4 MB stays under Vercel's 4.5 MB
+  // limit on a request.
+  experimental: {
+    serverActions: { bodySizeLimit: "4mb" },
+  },
   images: {
     formats: ["image/avif", "image/webp"],
     remotePatterns: supabaseHost
